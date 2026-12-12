@@ -733,6 +733,21 @@ namespace Dapper.Contrib.Long
         /// <param name="commandTimeout">Number of seconds before command execution timeout</param>
         /// <returns>true if deleted, false if not found</returns>
         public static bool DeleteById<T>(this IDbConnection connection, long id, IDbTransaction? transaction = null, int? commandTimeout = null) where T : class
+            => DeleteByIdCore<T>(connection, id, transaction, commandTimeout);
+
+        /// <summary>
+        /// Delete entity in table "Ts" by a Guid key value, without needing a full entity instance.
+        /// </summary>
+        /// <typeparam name="T">Type of entity</typeparam>
+        /// <param name="connection">Open SqlConnection</param>
+        /// <param name="id">The key value of the entity to delete</param>
+        /// <param name="transaction">The transaction to run under, null (the default) if none</param>
+        /// <param name="commandTimeout">Number of seconds before command execution timeout</param>
+        /// <returns>true if deleted, false if not found</returns>
+        public static bool DeleteById<T>(this IDbConnection connection, Guid id, IDbTransaction? transaction = null, int? commandTimeout = null) where T : class
+            => DeleteByIdCore<T>(connection, id, transaction, commandTimeout);
+
+        private static bool DeleteByIdCore<T>(IDbConnection connection, object id, IDbTransaction? transaction, int? commandTimeout) where T : class
         {
             var type = typeof(T);
 
@@ -770,11 +785,26 @@ namespace Dapper.Contrib.Long
         /// <param name="commandTimeout">Number of seconds before command execution timeout</param>
         /// <returns>true if one or more rows were deleted, false if none</returns>
         public static bool DeleteByIds<T>(this IDbConnection connection, IEnumerable<long> ids, IDbTransaction? transaction = null, int? commandTimeout = null) where T : class
+            => DeleteByIdsCore<T, long>(connection, ids, transaction, commandTimeout);
+
+        /// <summary>
+        /// Delete entities in table "Ts" by a set of Guid key values, without needing full entity instances.
+        /// </summary>
+        /// <typeparam name="T">Type of entity</typeparam>
+        /// <param name="connection">Open SqlConnection</param>
+        /// <param name="ids">The key values of the entities to delete</param>
+        /// <param name="transaction">The transaction to run under, null (the default) if none</param>
+        /// <param name="commandTimeout">Number of seconds before command execution timeout</param>
+        /// <returns>true if one or more rows were deleted, false if none</returns>
+        public static bool DeleteByIds<T>(this IDbConnection connection, IEnumerable<Guid> ids, IDbTransaction? transaction = null, int? commandTimeout = null) where T : class
+            => DeleteByIdsCore<T, Guid>(connection, ids, transaction, commandTimeout);
+
+        private static bool DeleteByIdsCore<T, TKey>(IDbConnection connection, IEnumerable<TKey> ids, IDbTransaction? transaction, int? commandTimeout) where T : class
         {
             if (ids == null)
                 throw new ArgumentNullException(nameof(ids));
 
-            var idList = ids as IList<long> ?? ids.ToList();
+            var idList = ids as IList<TKey> ?? ids.ToList();
             if (idList.Count == 0)
                 return false;
 
@@ -796,10 +826,21 @@ namespace Dapper.Contrib.Long
             sb.AppendFormat("delete from {0} where ", name);
             var adapter = GetFormatter(connection);
             adapter.AppendColumnName(sb, keyProperty.Name);
-            sb.Append(" in @ids");
+            // Dapper sends a list to Npgsql as one array parameter instead of expanding it, so PostgreSQL needs = ANY(@ids)
+            var isPostgreSql = IsPostgreSql(connection);
+            sb.Append(isPostgreSql ? " = ANY(@ids)" : " in @ids");
 
-            var deleted = connection.Execute(sb.ToString(), new { ids = idList }, transaction, commandTimeout);
+            var deleted = connection.Execute(sb.ToString(), new { ids = isPostgreSql ? (object)idList.ToArray() : idList }, transaction, commandTimeout);
             return deleted > 0;
+        }
+
+        /// <summary>
+        /// True when a key value returned by an insert is a whole number that fits the long the Insert methods return.
+        /// </summary>
+        internal static bool IsNumericKeyValue(object? value)
+        {
+            return value is long || value is int || value is short || value is byte
+                || value is sbyte || value is ushort || value is uint || value is ulong || value is decimal;
         }
 
         /// <summary>
@@ -1422,7 +1463,8 @@ namespace Dapper.Contrib.Long.Adapters
             {
                 var value = ((IDictionary<string, object>)results[0])[p.Name.ToLower()];
                 p.SetValue(entityToInsert, value, null);
-                if (id == 0)
+                // Only numeric keys can be returned as the id. Other keys, such as a Guid, are set on the entity above and the method returns 0.
+                if (id == 0 && SqlMapperExtensions.IsNumericKeyValue(value))
                     id = Convert.ToInt64(value);
             }
 

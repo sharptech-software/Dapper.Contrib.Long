@@ -513,7 +513,22 @@ namespace Dapper.Contrib.Long
         /// <param name="transaction">The transaction to run under, null (the default) if none</param>
         /// <param name="commandTimeout">Number of seconds before command execution timeout</param>
         /// <returns>true if deleted, false if not found</returns>
-        public static async Task<bool> DeleteByIdAsync<T>(this IDbConnection connection, long id, IDbTransaction? transaction = null, int? commandTimeout = null) where T : class
+        public static Task<bool> DeleteByIdAsync<T>(this IDbConnection connection, long id, IDbTransaction? transaction = null, int? commandTimeout = null) where T : class
+            => DeleteByIdCoreAsync<T>(connection, id, transaction, commandTimeout);
+
+        /// <summary>
+        /// Delete entity in table "Ts" by a Guid key value asynchronously, without needing a full entity instance.
+        /// </summary>
+        /// <typeparam name="T">Type of entity</typeparam>
+        /// <param name="connection">Open SqlConnection</param>
+        /// <param name="id">The key value of the entity to delete</param>
+        /// <param name="transaction">The transaction to run under, null (the default) if none</param>
+        /// <param name="commandTimeout">Number of seconds before command execution timeout</param>
+        /// <returns>true if deleted, false if not found</returns>
+        public static Task<bool> DeleteByIdAsync<T>(this IDbConnection connection, Guid id, IDbTransaction? transaction = null, int? commandTimeout = null) where T : class
+            => DeleteByIdCoreAsync<T>(connection, id, transaction, commandTimeout);
+
+        private static async Task<bool> DeleteByIdCoreAsync<T>(IDbConnection connection, object id, IDbTransaction? transaction, int? commandTimeout) where T : class
         {
             var type = typeof(T);
 
@@ -550,12 +565,27 @@ namespace Dapper.Contrib.Long
         /// <param name="transaction">The transaction to run under, null (the default) if none</param>
         /// <param name="commandTimeout">Number of seconds before command execution timeout</param>
         /// <returns>true if one or more rows were deleted, false if none</returns>
-        public static async Task<bool> DeleteByIdsAsync<T>(this IDbConnection connection, IEnumerable<long> ids, IDbTransaction? transaction = null, int? commandTimeout = null) where T : class
+        public static Task<bool> DeleteByIdsAsync<T>(this IDbConnection connection, IEnumerable<long> ids, IDbTransaction? transaction = null, int? commandTimeout = null) where T : class
+            => DeleteByIdsCoreAsync<T, long>(connection, ids, transaction, commandTimeout);
+
+        /// <summary>
+        /// Delete entities in table "Ts" by a set of Guid key values asynchronously, without needing full entity instances.
+        /// </summary>
+        /// <typeparam name="T">Type of entity</typeparam>
+        /// <param name="connection">Open SqlConnection</param>
+        /// <param name="ids">The key values of the entities to delete</param>
+        /// <param name="transaction">The transaction to run under, null (the default) if none</param>
+        /// <param name="commandTimeout">Number of seconds before command execution timeout</param>
+        /// <returns>true if one or more rows were deleted, false if none</returns>
+        public static Task<bool> DeleteByIdsAsync<T>(this IDbConnection connection, IEnumerable<Guid> ids, IDbTransaction? transaction = null, int? commandTimeout = null) where T : class
+            => DeleteByIdsCoreAsync<T, Guid>(connection, ids, transaction, commandTimeout);
+
+        private static async Task<bool> DeleteByIdsCoreAsync<T, TKey>(IDbConnection connection, IEnumerable<TKey> ids, IDbTransaction? transaction, int? commandTimeout) where T : class
         {
             if (ids == null)
                 throw new ArgumentNullException(nameof(ids));
 
-            var idList = ids as IList<long> ?? ids.ToList();
+            var idList = ids as IList<TKey> ?? ids.ToList();
             if (idList.Count == 0)
                 return false;
 
@@ -577,9 +607,11 @@ namespace Dapper.Contrib.Long
             sb.AppendFormat("DELETE FROM {0} WHERE ", name);
             var adapter = GetFormatter(connection);
             adapter.AppendColumnName(sb, keyProperty.Name);
-            sb.Append(" IN @ids");
+            // Dapper sends a list to Npgsql as one array parameter instead of expanding it, so PostgreSQL needs = ANY(@ids)
+            var isPostgreSql = IsPostgreSql(connection);
+            sb.Append(isPostgreSql ? " = ANY(@ids)" : " IN @ids");
 
-            var deleted = await connection.ExecuteAsync(sb.ToString(), new { ids = idList }, transaction, commandTimeout).ConfigureAwait(false);
+            var deleted = await connection.ExecuteAsync(sb.ToString(), new { ids = isPostgreSql ? (object)idList.ToArray() : idList }, transaction, commandTimeout).ConfigureAwait(false);
             return deleted > 0;
         }
 
@@ -756,7 +788,8 @@ namespace Dapper.Contrib.Long.Adapters
             {
                 var value = ((IDictionary<string, object>)results.First())[p.Name.ToLower()];
                 p.SetValue(entityToInsert, value, null);
-                if (id == 0)
+                // Only numeric keys can be returned as the id. Other keys, such as a Guid, are set on the entity above and the method returns 0.
+                if (id == 0 && SqlMapperExtensions.IsNumericKeyValue(value))
                     id = Convert.ToInt64(value);
             }
 
